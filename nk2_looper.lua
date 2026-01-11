@@ -34,6 +34,7 @@
 --   in PITCH mode the selected
 --   track's knob writes
 --   pitch to the step cursor.
+local m_ctrl
 local m_notes
 
 local selected_track = 1
@@ -168,6 +169,11 @@ local function ensure_event(track_idx, step)
   return evs[1]
 end
 
+local function track_step_has_content(t, step)
+  if not t or not t.events or not t.events[step] then return false end
+  return #t.events[step] > 0
+end
+
 local function clear_step(track_idx, step)
   local evs = tracks[track_idx].events[step]
   for _, ev in ipairs(evs) do
@@ -216,6 +222,10 @@ local function clock_loop()
     advance_tracks()
     redraw()
   end
+end
+
+local function stop_transport()
+  transport_running = false
 end
 
 ----------------------------------------------------------------
@@ -278,6 +288,15 @@ local function draw_header()
   screen.move(2, 10)
   local transport_label = transport_running and "PLAY" or "STOP"
   screen.text(string.format("nk2_loops %s len:%db", transport_label, record_bars_target))
+end
+
+function init()
+  init_tracks()
+  m_ctrl = midi.connect()
+  m_notes = m_ctrl
+  if m_ctrl then m_ctrl.event = midi_ctrl_event end
+  clock.run(clock_loop)
+  redraw()
 end
 
 function redraw()
