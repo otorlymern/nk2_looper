@@ -65,6 +65,13 @@ local knob_mode = "cc"
 
 local last_cc_val = {}
 local active_notes = {}
+local function index_of(tbl, val)
+  if not tbl then return nil end
+  for i, v in ipairs(tbl) do
+    if v == val then return i end
+  end
+  return nil
+end
 
 ----------------------------------------------------------------
 -- NK2 MAPPING (CC BASED)
@@ -179,7 +186,7 @@ local function set_track_bars(t, bars)
 end
 
 local function nudge_record_bars(d)
-  local idx = util.index(BAR_CHOICES, record_bars_target) or 1
+  local idx = index_of(BAR_CHOICES, record_bars_target) or 1
   idx = util.clamp(idx + d, 1, #BAR_CHOICES)
   record_bars_target = BAR_CHOICES[idx]
   params:set("record_bars", idx)
@@ -188,7 +195,7 @@ end
 local function nudge_track_bars(track_idx, d)
   local t = tracks[track_idx]
   if not t then return end
-  local idx = util.index(BAR_CHOICES, t.bars) or 1
+  local idx = index_of(BAR_CHOICES, t.bars) or 1
   idx = util.clamp(idx + d, 1, #BAR_CHOICES)
   set_track_bars(t, BAR_CHOICES[idx])
   clamp_selected_step()
@@ -489,25 +496,25 @@ local function handle_nk2_cc(msg)
     return
   end
 
-  local r = util.index(NK2.REC_CC, cc)
+  local r = index_of(NK2.REC_CC, cc)
   if r then
     if cc_edge(cc, val, true) then cycle_track_state(r) end
     return
   end
 
-  local m = util.index(NK2.MUTE_CC, cc)
+  local m = index_of(NK2.MUTE_CC, cc)
   if m then
     if cc_edge(cc, val, true) then tracks[m].muted = (val > 0); ui_dirty = true end
     return
   end
 
-  local s = util.index(NK2.SOLO_CC, cc)
+  local s = index_of(NK2.SOLO_CC, cc)
   if s then
     if cc_edge(cc, val, true) then select_track(s); ui_dirty = true end
     return
   end
 
-  local f = util.index(NK2.FADER_CC, cc)
+  local f = index_of(NK2.FADER_CC, cc)
   if f then
     tracks[f].level = val / 127
     send_cc(f, CC_OUT.FADER[f], val)
@@ -515,7 +522,7 @@ local function handle_nk2_cc(msg)
     return
   end
 
-  local k = util.index(NK2.KNOB_CC, cc)
+  local k = index_of(NK2.KNOB_CC, cc)
   if k then
     if knob_mode == "pitch" and k == selected_track then
       local ev = ensure_event(k, selected_step)
@@ -591,7 +598,7 @@ local function connect_midi_notes(dev)
   end
 end
 
-local function init_params()
+function init_params()
   params:add_group("nk2_looper", 4)
   local devs = midi_device_names()
   params:add_option("nk2_midi_dev", "NK2 MIDI", devs, 1)
@@ -603,7 +610,7 @@ local function init_params()
     knob_mode = (idx == 1) and "cc" or "pitch"
     ui_dirty = true
   end)
-  params:add_option("record_bars", "Record bars", BAR_LABELS, util.index(BAR_CHOICES, record_bars_target) or 1)
+  params:add_option("record_bars", "Record bars", BAR_LABELS, index_of(BAR_CHOICES, record_bars_target) or 1)
   params:set_action("record_bars", function(idx)
     record_bars_target = BAR_CHOICES[idx]
     ui_dirty = true
