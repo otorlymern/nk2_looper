@@ -1,4 +1,5 @@
 -- nk2_loops.lua
+
 -- Intuitive 8-lane MIDI looper mapped to Korg NanoKontrol2.
 -- Each lane follows one strip (fader/knob/R/M/S) and transport/marker buttons
 -- drive global start/stop and length nudging.
