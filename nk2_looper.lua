@@ -55,6 +55,7 @@ local DEFAULT_VEL   = 100
 
 local record_bars_target = DEFAULT_BARS
 local knob_mode = "cc"
+local latch_prev = {}
 
 ----------------------------------------------------------------
 -- NK2 MAPPING (CC BASED)
@@ -182,11 +183,70 @@ local function clear_step(track_idx, step)
   tracks[track_idx].events[step] = {}
 end
 
+local function clone_events(evs)
+  local out = {}
+  for i, ev in ipairs(evs) do
+    out[i] = {note = ev.note, vel = ev.vel, len_steps = ev.len_steps}
+  end
+  return out
+end
+
 local function move_selected_step(d)
   local t = tracks[selected_track]
   if t then
     selected_step = wrap_step(selected_step + d, t.steps)
   end
+end
+
+local function track_has_any_content(t)
+  if not t or not t.events then return false end
+  for _, evs in ipairs(t.events) do
+    if #evs > 0 then return true end
+  end
+  return false
+end
+
+local function cycle_track_state(track_idx)
+  local t = tracks[track_idx]
+  if not t then return end
+  if t.state == "idle" then
+    if track_has_any_content(t) then t.state = "play" else t.state = "rec" end
+  elseif t.state == "rec" then
+    t.state = "play"
+  elseif t.state == "play" then
+    t.state = "ovr"
+  elseif t.state == "ovr" then
+    t.state = "play"
+  else
+    t.state = "idle"
+  end
+end
+
+local function snapshot_tracks()
+  local snap = {}
+  for i = 1, NUM_TRACKS do
+    local t = tracks[i]
+    snap[i] = {state = t.state, pos = t.pos}
+  end
+  return snap
+end
+
+local function restore_tracks(snap)
+  if not snap then return end
+  for i = 1, NUM_TRACKS do
+    local t = tracks[i]
+    local s = snap[i]
+    if t and s then
+      t.state = s.state
+      t.pos = s.pos
+    end
+  end
+end
+
+local function nudge_record_bars(d)
+  local idx = util.index(BAR_CHOICES, record_bars_target) or 1
+  idx = util.clamp(idx + d, 1, #BAR_CHOICES)
+  record_bars_target = BAR_CHOICES[idx]
 end
 
 ----------------------------------------------------------------
@@ -228,27 +288,186 @@ local function stop_transport()
   transport_running = false
 end
 
+local function handle_latch(cc, val, on_press, on_release)
+  if val > 0 then
+    latch_prev[cc] = on_press()
+  else
+    local prev = latch_prev[cc]
+    if prev ~= nil then on_release(prev) end
+    latch_prev[cc] = nil
+  end
+end
+
 ----------------------------------------------------------------
 -- NK2 CC HANDLER (TRANSPORT FIRST)
 ----------------------------------------------------------------
-
+  -- transport / navigation (CC buttons)
+  if val > 0 then
+    if cc == NK2.CC_PLAY then
+      start_transport(true); return
+    elseif cc == NK2.CC_STOP then
+      stop_transport(); return
+    elseif cc == NK2.CC_REC then
+      handle_global_record(); return
+    elseif cc == NK2.CC_MARKER_LEFT then
+      adjust_selected_length(-1); return
+    elseif cc == NK2.CC_MARKER_RIGHT then
+      adjust_selected_length(1); return
+    elseif cc == NK2.CC_MARKER_SET then
+      set_track_bars(selected_track, DEFAULT_BARS); return
+    elseif cc == NK2.CC_TRACK_LEFT then
+      select_track(selected_track - 1); return
+    elseif cc == NK2.CC_TRACK_RIGHT then
+      select_track(selected_track + 1); return
+    elseif cc == NK2.CC_CYCLE then
+      -- (optional) you can use this as a mode switch later
+      return
+    end
+  end
 local function handle_nk2_cc(msg)
   local cc, val = msg.cc, msg.val
-  if val > 0 then
-    if cc == NK2.CC_PLAY then transport_running = true return
-    elseif cc == NK2.CC_STOP then transport_running = false return
-    elseif cc == NK2.CC_REC then
-      for i=1,NUM_TRACKS do
-        if tracks[i].state=="idle" then tracks[i].state="rec" end
+  if cc == NK2.CC_PLAY then
+    handle_latch(cc, val, function()
+      local prev = transport_running
+      transport_running = true
+      return prev
+    end, function(prev)
+      transport_running = prev
+    end)
+    return
+  elseif cc == NK2.CC_STOP then
+    handle_latch(cc, val, function()
+      local prev = transport_running
+      transport_running = false
+      return prev
+    end, function(prev)
+      transport_running = prev
+    end)
+    return
+  elseif cc == NK2.CC_REC then
+    handle_latch(cc, val, function()
+      local prev = {transport = transport_running, tracks = snapshot_tracks()}
+      for i = 1, NUM_TRACKS do
+        if tracks[i].state == "idle" then tracks[i].state = "rec" end
       end
       transport_running = true
-      return
-    elseif cc == NK2.CC_TRACK_LEFT then select_track(selected_track-1) return
-    elseif cc == NK2.CC_TRACK_RIGHT then select_track(selected_track+1) return
-    elseif cc == NK2.CC_MARKER_LEFT then move_selected_step(-1) return
-    elseif cc == NK2.CC_MARKER_RIGHT then move_selected_step(1) return
-    elseif cc == NK2.CC_MARKER_SET then clear_step(selected_track, selected_step) return
-    end
+      return prev
+    end, function(prev)
+      if not prev then return end
+      transport_running = prev.transport
+      restore_tracks(prev.tracks)
+    end)
+    return
+  elseif cc == NK2.CC_REWIND then
+    handle_latch(cc, val, function()
+      local prev = record_bars_target
+      nudge_record_bars(-1)
+      return prev
+    end, function(prev)
+      if prev then record_bars_target = prev end
+    end)
+    return
+  elseif cc == NK2.CC_FF then
+    handle_latch(cc, val, function()
+      local prev = record_bars_target
+      nudge_record_bars(1)
+      return prev
+    end, function(prev)
+      if prev then record_bars_target = prev end
+    end)
+    return
+  elseif cc == NK2.CC_CYCLE then
+    handle_latch(cc, val, function()
+      local prev = knob_mode
+      knob_mode = (knob_mode == "cc") and "pitch" or "cc"
+      return prev
+    end, function(prev)
+      if prev then knob_mode = prev end
+    end)
+    return
+  elseif cc == NK2.CC_TRACK_LEFT then
+    handle_latch(cc, val, function()
+      local prev = {track = selected_track, step = selected_step}
+      select_track(selected_track - 1)
+      return prev
+    end, function(prev)
+      if not prev then return end
+      select_track(prev.track)
+      selected_step = prev.step
+      clamp_selected_step()
+    end)
+    return
+  elseif cc == NK2.CC_TRACK_RIGHT then
+    handle_latch(cc, val, function()
+      local prev = {track = selected_track, step = selected_step}
+      select_track(selected_track + 1)
+      return prev
+    end, function(prev)
+      if not prev then return end
+      select_track(prev.track)
+      selected_step = prev.step
+      clamp_selected_step()
+    end)
+    return
+  elseif cc == NK2.CC_MARKER_LEFT then
+    handle_latch(cc, val, function()
+      local prev = {track = selected_track, step = selected_step}
+      move_selected_step(-1)
+      return prev
+    end, function(prev)
+      if not prev then return end
+      select_track(prev.track)
+      selected_step = prev.step
+      clamp_selected_step()
+    end)
+    return
+  elseif cc == NK2.CC_MARKER_RIGHT then
+    handle_latch(cc, val, function()
+      local prev = {track = selected_track, step = selected_step}
+      move_selected_step(1)
+      return prev
+    end, function(prev)
+      if not prev then return end
+      select_track(prev.track)
+      selected_step = prev.step
+      clamp_selected_step()
+    end)
+    return
+  elseif cc == NK2.CC_MARKER_SET then
+    handle_latch(cc, val, function()
+      local prev = {
+        track = selected_track,
+        step = selected_step,
+        events = clone_events(tracks[selected_track].events[selected_step]),
+      }
+      clear_step(selected_track, selected_step)
+      return prev
+    end, function(prev)
+      if not prev then return end
+      local t = tracks[prev.track]
+      if t and t.events and t.events[prev.step] then
+        t.events[prev.step] = clone_events(prev.events)
+      end
+    end)
+    return
+  end
+
+  local r = util.index(NK2.REC_CC, cc)
+  if r then
+    if val > 0 then cycle_track_state(r) end
+    return
+  end
+
+  local m = util.index(NK2.MUTE_CC, cc)
+  if m then
+    if val > 0 then tracks[m].muted = not tracks[m].muted end
+    return
+  end
+
+  local s = util.index(NK2.SOLO_CC, cc)
+  if s then
+    if val > 0 then select_track(s) end
+    return
   end
 
   local f = util.index(NK2.FADER_CC, cc)
